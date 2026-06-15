@@ -638,6 +638,49 @@ def uniquify_column_names(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+
+def fix_north_central_america_continent(df: pd.DataFrame) -> pd.DataFrame:
+    """Promote 'NORTH AND CENTRAL AMERICA' from the country column to continent.
+
+    When this region label appears in the country column instead of the continent
+    column, set the continent value and forward-fill it to all subsequent rows
+    until another continent header is encountered.
+    """
+    if "country" not in df.columns or "continent" not in df.columns or df.empty:
+        return df
+
+    country = df["country"].where(df["country"].notna(), "").astype(str).str.strip()
+    continent = df["continent"].where(df["continent"].notna(), "").astype(str).str.strip()
+
+    # Identify rows where country matches "NORTH AND CENTRAL AMERICA"
+    nc_match = country.str.upper() == "NORTH AND CENTRAL AMERICA"
+    if not nc_match.any():
+        return df
+
+    df = df.copy()
+    nc_label = "NORTH AND CENTRAL AMERICA"
+
+    # Pre-compute helper masks from original continent values
+    has_continent = continent != ""
+    continent_is_nc = continent.str.upper() == nc_label
+
+    in_ncamerica = False
+    for idx in range(len(df)):
+        if nc_match.iloc[idx]:
+            # Continent header row found in country column - promote it
+            in_ncamerica = True
+            df.at[idx, "continent"] = nc_label
+            df.at[idx, "country"] = None
+        elif in_ncamerica:
+            # Stop forward-filling when a different continent header appears
+            if has_continent.iloc[idx] and not continent_is_nc.iloc[idx]:
+                in_ncamerica = False
+            else:
+                df.at[idx, "continent"] = nc_label
+
+    return df
+
+
 def insert_blank_rows_before_continents(df: pd.DataFrame) -> pd.DataFrame:
     """Insert an empty row before each continent start based on the continent column.
 
@@ -1009,6 +1052,7 @@ def process_workbook(
     combined = normalize_region_totals(combined)
     combined = replace_ampersands_in_columns(combined, ("continent", "country"))
     combined = lowercase_text_values(combined)
+    combined = fix_north_central_america_continent(combined)
     combined = insert_blank_rows_before_continents(combined)
     
     # Process row additions from the row_addition sheet

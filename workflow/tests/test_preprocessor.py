@@ -21,6 +21,7 @@ from iia_excel_reorg.core.preprocessor import (
     remove_original_country_column,
     replace_duplicate_country_totals,
     reconstruct_rows_from_previous_country,
+    fix_north_central_america_continent,
 )
 
 
@@ -301,3 +302,101 @@ def test_remove_original_country_column_drops_helper_column() -> None:
     result = remove_original_country_column(df)
 
     assert list(result.columns) == ["country", "unit"]
+
+
+def test_fix_north_central_america_promotes_country_to_continent() -> None:
+    df = pd.DataFrame(
+        {
+            "continent": ["ASIA", "", ""],
+            "country": ["China", "NORTH AND CENTRAL AMERICA", "Mexico"],
+            "value": [1, 2, 3],
+        }
+    )
+
+    result = fix_north_central_america_continent(df)
+
+    # Row 0 unchanged (ASIA, China)
+    assert result.loc[0, "continent"] == "ASIA"
+    assert result.loc[0, "country"] == "China"
+    # Row 1 promoted - continent set, country cleared
+    assert result.loc[1, "continent"] == "NORTH AND CENTRAL AMERICA"
+    assert pd.isna(result.loc[1, "country"])
+    # Row 2 gets forward-filled continent
+    assert result.loc[2, "continent"] == "NORTH AND CENTRAL AMERICA"
+    assert result.loc[2, "country"] == "Mexico"
+
+
+def test_fix_north_central_america_stops_at_new_continent() -> None:
+    df = pd.DataFrame(
+        {
+            "continent": ["ASIA", "", "", "EUROPE", ""],
+            "country": ["China", "NORTH AND CENTRAL AMERICA", "Mexico", "France", "Germany"],
+            "value": [1, 2, 3, 4, 5],
+        }
+    )
+
+    result = fix_north_central_america_continent(df)
+
+    assert result.loc[0, "continent"] == "ASIA"
+    assert result.loc[1, "continent"] == "NORTH AND CENTRAL AMERICA"
+    assert result.loc[2, "continent"] == "NORTH AND CENTRAL AMERICA"
+    # EUROPE stops the forward-fill
+    assert result.loc[3, "continent"] == "EUROPE"
+    assert result.loc[4, "continent"] == ""  # unchanged after new continent
+
+
+def test_fix_north_central_america_case_insensitive() -> None:
+    df = pd.DataFrame(
+        {
+            "continent": ["ASIA", ""],
+            "country": ["China", "North and Central America"],
+            "value": [1, 2],
+        }
+    )
+
+    result = fix_north_central_america_continent(df)
+
+    assert result.loc[1, "continent"] == "NORTH AND CENTRAL AMERICA"
+    assert pd.isna(result.loc[1, "country"])
+
+
+def test_fix_north_central_america_no_match_returns_unchanged() -> None:
+    df = pd.DataFrame(
+        {
+            "continent": ["ASIA", ""],
+            "country": ["China", "Japan"],
+            "value": [1, 2],
+        }
+    )
+
+    result = fix_north_central_america_continent(df)
+
+    assert result["continent"].to_list() == ["ASIA", ""]
+    assert result["country"].to_list() == ["China", "Japan"]
+
+
+def test_fix_north_central_america_handles_empty_df() -> None:
+    df = pd.DataFrame({"continent": [], "country": []})
+    result = fix_north_central_america_continent(df)
+    assert result.empty
+
+
+def test_fix_north_central_america_leaves_previous_sections_unchanged() -> None:
+    df = pd.DataFrame(
+        {
+            "continent": ["EUROPE", "", "ASIA", ""],
+            "country": ["France", "Germany", "China", "NORTH AND CENTRAL AMERICA"],
+            "value": [1, 2, 3, 4],
+        }
+    )
+
+    result = fix_north_central_america_continent(df)
+
+    # Previous sections unchanged
+    assert result.loc[0, "continent"] == "EUROPE"
+    assert result.loc[1, "continent"] == ""
+    assert result.loc[2, "continent"] == "ASIA"
+    # Only the NORTH AND CENTRAL AMERICA row is promoted
+    assert result.loc[3, "continent"] == "NORTH AND CENTRAL AMERICA"
+    assert pd.isna(result.loc[3, "country"])
+
