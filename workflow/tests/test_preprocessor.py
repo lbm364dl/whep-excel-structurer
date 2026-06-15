@@ -9,6 +9,7 @@ from iia_excel_reorg import preprocess_pipeline
 from iia_excel_reorg.preprocess_pipeline import main as preprocess_main
 from iia_excel_reorg.core.preprocessor import (
     apply_country_label_patterns,
+    correct_north_central_america_continent,
     create_country_label_patterns_preset,
     lowercase_text_values,
     lowercase_original_country,
@@ -18,6 +19,7 @@ from iia_excel_reorg.core.preprocessor import (
     prefix_china_countries,
     prefix_france_countries_in_europe,
     prefix_germany_countries_in_europe,
+    process_workbook,
     remove_original_country_column,
     replace_duplicate_country_totals,
     reconstruct_rows_from_previous_country,
@@ -117,6 +119,90 @@ def test_country_prefixes_are_applied_across_matching_rows() -> None:
     ]
 
 
+def test_correct_north_central_america_updates_only_affected_section() -> None:
+    df = pd.DataFrame(
+        {
+            "continent": ["ASIA", "ASIA", "ASIA", "ASIA", "EUROPE", "EUROPE"],
+            "country": [
+                "China",
+                "NORTH and CENTRAL AMERICA",
+                "Mexico",
+                "Canada",
+                "France",
+                "Germany",
+            ],
+        }
+    )
+
+    result = correct_north_central_america_continent(df)
+
+    assert result["continent"].to_list() == [
+        "ASIA",
+        "NORTH and CENTRAL AMERICA",
+        "NORTH and CENTRAL AMERICA",
+        "NORTH and CENTRAL AMERICA",
+        "EUROPE",
+        "EUROPE",
+    ]
+    assert result["country"].to_list() == [
+        "China",
+        None,
+        "Mexico",
+        "Canada",
+        "France",
+        "Germany",
+    ]
+
+
+def test_process_workbook_corrects_north_central_america_before_blank_rows(
+    tmp_path: Path,
+) -> None:
+    input_path = tmp_path / "input.xlsx"
+    output_path = tmp_path / "output.xlsx"
+    pd.DataFrame(
+        {
+            "continent": ["ASIA", None, None, None, None, None, "EUROPE", None],
+            "country": [
+                "China",
+                "Japan",
+                "Korea",
+                "NORTH AND CENTRAL AMERICA",
+                "Mexico",
+                "United States of America",
+                "France",
+                "Germany",
+            ],
+            "original_country": [
+                "China",
+                "Japan",
+                "Korea",
+                None,
+                "Mexico",
+                "United States of America",
+                "France",
+                "Germany",
+            ],
+            "1990": [100, 80, 40, None, 60, 500, 150, 180],
+        }
+    ).to_excel(input_path, sheet_name="a-r_production", index=False)
+
+    process_workbook(input_path, output_path)
+
+    result = pd.read_excel(output_path)
+    assert result.loc[4, ["continent", "country"]].isna().to_list() == [True, True]
+    assert result.loc[5, "continent"] == "NORTH and CENTRAL AMERICA"
+    assert pd.isna(result.loc[5, "country"])
+    assert result.loc[6, "continent"] == "NORTH and CENTRAL AMERICA"
+    assert result.loc[6, "country"] == "Mexico"
+    assert result.loc[7, "continent"] == "NORTH and CENTRAL AMERICA"
+    assert result.loc[7, "country"] == "United States of America"
+    assert result.loc[8, ["continent", "country"]].isna().to_list() == [True, True]
+    assert result.loc[9, ["continent", "country"]].to_list() == [
+        "EUROPE",
+        "France",
+    ]
+
+
 def test_country_label_patterns_preset_includes_row_reconstruction_examples(
     tmp_path: Path,
 ) -> None:
@@ -130,6 +216,7 @@ def test_country_label_patterns_preset_includes_row_reconstruction_examples(
             "letter_dictionary",
             "country_patterns",
             "row_reconstruction",
+            "row_addition",
         ]
         row_reconstruction = pd.read_excel(workbook, sheet_name="row_reconstruction")
 

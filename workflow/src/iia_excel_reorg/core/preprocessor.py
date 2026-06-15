@@ -25,6 +25,7 @@ PLACEHOLDER_COLUMNS = ["unit", "footnotes"]
 SPACER_PREFIX = "__spacer_"
 OUTPUT_SHEET_NAME = "data"
 LOWERCASE_EXCLUDED_COLS = {"continent", "country"}
+NORTH_CENTRAL_AMERICA_CONTINENT = "NORTH and CENTRAL AMERICA"
 
 # Columns whose values and names must NOT receive OCR corrections.
 _OCR_EXCLUDED_COLS = frozenset(
@@ -664,6 +665,68 @@ def insert_blank_rows_before_continents(df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(pieces, ignore_index=True)
 
 
+def _normalize_geography_match_value(value: object) -> str:
+    """Return normalized text for geography label comparisons."""
+    if pd.isna(value):
+        return ""
+    text = str(value).replace("&", "and")
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.casefold()
+
+
+def correct_north_central_america_continent(df: pd.DataFrame) -> pd.DataFrame:
+    """Promote NORTH and CENTRAL AMERICA from country to continent.
+
+    Some preprocessed workbooks carry this section marker in ``country`` while
+    the previous continent remains active.  Once the marker appears, only that
+    block should receive the North/Central America continent until the next
+    explicit continent value starts a new section.
+    """
+    if {"continent", "country"} - set(df.columns) or df.empty:
+        return df
+
+    country_norm = df["country"].map(_normalize_geography_match_value)
+    target_norm = _normalize_geography_match_value(NORTH_CENTRAL_AMERICA_CONTINENT)
+    marker_mask = country_norm == target_norm
+    if not marker_mask.any():
+        return df
+
+    df = df.copy()
+    continent_norm = df["continent"].map(_normalize_geography_match_value)
+    continent_col = df.columns.get_loc("continent")
+    country_col = df.columns.get_loc("country")
+
+    marker_positions = [
+        pos for pos, is_marker in enumerate(marker_mask.to_numpy()) if is_marker
+    ]
+    for marker_pos in marker_positions:
+        marker_continent_norm = continent_norm.iat[marker_pos]
+        previous_active_norm = marker_continent_norm
+        if not previous_active_norm or previous_active_norm == target_norm:
+            previous_active_norm = next(
+                (
+                    value
+                    for value in reversed(continent_norm.iloc[:marker_pos].to_list())
+                    if value
+                ),
+                "",
+            )
+
+        end_pos = len(df)
+        for pos in range(marker_pos + 1, len(df)):
+            value = continent_norm.iat[pos]
+            if not value or value in {previous_active_norm, target_norm}:
+                continue
+            end_pos = pos
+            break
+
+        df.iloc[marker_pos:end_pos, continent_col] = NORTH_CENTRAL_AMERICA_CONTINENT
+        df.iat[marker_pos, country_col] = None
+        continent_norm.iloc[marker_pos:end_pos] = target_norm
+
+    return df
+
+
 def replace_duplicate_country_totals(df: pd.DataFrame) -> pd.DataFrame:
     """Replace duplicate country entries with "Total" when original_country is "Total".
 
@@ -1081,6 +1144,7 @@ def process_workbook(
     combined = apply_country_label_patterns(combined, country_label_patterns)
     combined = normalize_region_totals(combined)
     combined = replace_ampersands_in_columns(combined, ("continent", "country"))
+    combined = correct_north_central_america_continent(combined)
     combined = lowercase_text_values(combined)
     combined = insert_blank_rows_before_continents(combined)
     
